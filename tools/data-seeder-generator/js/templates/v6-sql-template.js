@@ -17,6 +17,17 @@ window.SeederTemplates.SQL_V6 = function(products) {
         return ['feed-base'];
     };
 
+    // v6 nutrition_product_types__use_contexts mapping: 1 = feed-base, 2 = additive
+    const getUseContextIds = (contexts) => {
+        const ids = new Set();
+        (contexts || []).forEach((ctx) => {
+            if (ctx === 'feed-base') ids.add(1);
+            if (ctx === 'additive' || ctx === 'modular') ids.add(2);
+        });
+        if (ids.size === 0) ids.add(1);
+        return Array.from(ids).sort((a, b) => a - b);
+    };
+
     const creates = products.filter(p => p.action === 'create');
     const updates = products.filter(p => p.action === 'update');
     const barcodeUpdates = products.filter(p => p.action === 'barcode-update');
@@ -82,6 +93,7 @@ window.SeederTemplates.SQL_V6 = function(products) {
             const name = esc(p.productName);
             const sName = esc(p.shortName || p.productName);
             const contexts = getContexts(p);
+            const contextIds = getUseContextIds(contexts);
             const canBeBase = contexts.includes('feed-base');
             const isFortifier = contexts.includes('additive') || contexts.includes('modular') || p.categoryId === '5';
             const isModular = contexts.includes('modular');
@@ -114,6 +126,9 @@ window.SeederTemplates.SQL_V6 = function(products) {
             sqlOutput += `    \`formtypeActive\`                 = '1';\n\n`;
 
             sqlOutput += `SET @${varPrefix}ID = LAST_INSERT_ID();\n\n`;
+
+            const contextValues = contextIds.map(cid => `(@${varPrefix}ID, ${cid})`).join(',\n    ');
+            sqlOutput += `INSERT INTO \`nutrition_product_types__use_contexts\` (\`productID\`, \`contextID\`) VALUES\n    ${contextValues};\n\n`;
 
             if (isFortifier) {
                 sqlOutput += `SET @${varPrefix}FortID = 1000 + @${varPrefix}ID;\n\n`;
@@ -223,22 +238,10 @@ window.SeederTemplates.SQL_V6 = function(products) {
             if (p.updateFields && p.updateFields.includes('categoryId')) setClauses.push(`\`formtypeCategoryID\` = '${p.categoryId}'`);
             if (p.updateFields && p.updateFields.includes('caloricValue')) {
                 setClauses.push(`\`formtypeBaseCaloricValue\` = ${p.caloricValue}`);
-                setClauses.push(`\`formtypeCalPerOz\` = ${p.caloricValue}`);
             }
             if (p.updateFields && p.updateFields.includes('displacement')) setClauses.push(`\`formtypeDisplacement\` = ${p.displacement}`);
             if (p.updateFields && p.updateFields.includes('expirationOpened')) setClauses.push(`\`formtypeOpenExpirationDate\` = ${p.expirationOpened}`);
-            if (p.updateFields && p.updateFields.includes('expirationPrepared')) setClauses.push(`\`formtypeExpirationHour\` = ${p.expirationPrepared}`);
             if (p.updateFields && p.updateFields.includes('measurementUnit')) setClauses.push(`\`formtypeMeasurementUnit\` = '${esc(p.measurementUnit)}'`);
-
-            if (p.updateFields && (p.updateFields.includes('useContexts') || p.updateFields.includes('productUse'))) {
-                const contexts = getContexts(p);
-                setClauses.push(`\`formtypeCanBeBase\` = ${contexts.includes('feed-base') ? 1 : 0}`);
-                setClauses.push(`\`formtypeCanBeFortifier\` = ${contexts.includes('additive') ? 1 : 0}`);
-                setClauses.push(`\`formtypeCanBeModular\` = ${contexts.includes('modular') ? 1 : 0}`);
-                if (contexts.includes('additive') && p.expirationPrepared && !p.updateFields.includes('expirationPrepared')) {
-                    setClauses.push(`\`formtypeExpirationHour\` = ${parseFloat(p.expirationPrepared) || 48}`);
-                }
-            }
 
             if (p.updateFields && p.updateFields.includes('manufacturer')) {
                 const mfgSearch = esc(p.manufacturer);
@@ -250,6 +253,18 @@ window.SeederTemplates.SQL_V6 = function(products) {
                 sqlOutput += `UPDATE \`nutrition_product_types\` SET \n    `;
                 sqlOutput += setClauses.join(',\n    ');
                 sqlOutput += `\nWHERE \`formtypeID\` = @${varPrefix}ID;\n\n`;
+            }
+
+            if (p.updateFields && (p.updateFields.includes('useContexts') || p.updateFields.includes('productUse'))) {
+                const contexts = getContexts(p);
+                const contextIds = getUseContextIds(contexts);
+                const contextValues = contextIds.map(cid => `(@${varPrefix}ID, ${cid})`).join(',\n    ');
+                sqlOutput += `DELETE FROM \`nutrition_product_types__use_contexts\` WHERE \`productID\` = @${varPrefix}ID;\n`;
+                sqlOutput += `INSERT INTO \`nutrition_product_types__use_contexts\` (\`productID\`, \`contextID\`) VALUES\n    ${contextValues};\n\n`;
+            }
+
+            if (p.updateFields && p.updateFields.includes('expirationPrepared')) {
+                sqlOutput += `UPDATE \`fortification_types\` SET \`forttypeExpirationHour\` = ${parseFloat(p.expirationPrepared) || 48} WHERE \`formtypeMasterID\` = @${varPrefix}ID;\n\n`;
             }
 
             sqlOutput += `INSERT INTO \`nutrition_product_types_history\` (\`fthistFormulaID\`, \`fthistDateTime\`, \`fthistAction\`, \`fthistUser\`, \`fthistName\`, \`fthistOrder\`, \`fthistBarcode\`, \`fthistLabel\`, \`fthistType\`, \`fthistOpenExpirationDate\`, \`fhistBaseCaloricValue\`, \`fthistMeasurementUnit\`, \`fthistCategoryID\`, \`fthistDisplacement\`, \`fthistMead\`)\n`;
